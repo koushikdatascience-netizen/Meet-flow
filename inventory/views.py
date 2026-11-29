@@ -379,19 +379,25 @@ def entries(request, kind):
             occurred_at = None
             entry_date = timezone.localdate()
             if kind in ("purchase", "sale"):
-                raw_datetime = request.POST.get("entry_datetime") or (
-                    timezone.localtime(editing.occurred_at).strftime("%Y-%m-%dT%H:%M")
-                    if editing else timezone.localtime().strftime("%Y-%m-%dT%H:%M")
+                raw_date = request.POST.get("date") or (
+                    editing.date.isoformat() if editing else timezone.localdate().isoformat()
                 )
                 try:
-                    occurred_at = datetime.fromisoformat(raw_datetime)
-                    if timezone.is_naive(occurred_at):
-                        occurred_at = timezone.make_aware(
-                            occurred_at, timezone.get_current_timezone()
-                        )
-                    entry_date = timezone.localtime(occurred_at).date()
+                    entry_date = date.fromisoformat(raw_date)
+                    raw_datetime = request.POST.get("entry_datetime", "")
+                    preserved_time = (
+                        datetime.fromisoformat(raw_datetime).time()
+                        if raw_datetime
+                        else timezone.localtime(editing.occurred_at).time()
+                        if editing
+                        else timezone.localtime().time()
+                    )
+                    occurred_at = timezone.make_aware(
+                        datetime.combine(entry_date, preserved_time),
+                        timezone.get_current_timezone(),
+                    )
                 except (TypeError, ValueError):
-                    raise ValidationError("Choose a valid date and time.")
+                    raise ValidationError("Choose a valid date.")
             if editing:
                 edit_stock_entry(
                     company,
@@ -479,13 +485,18 @@ def entries(request, kind):
             request.POST.get("sale_type", editing.sale_type if editing else "counter")
             if kind == "sale" else ""
         ),
-        entry_datetime=(
+        entry_date_value=(
+            request.POST.get("date")
+            or (editing.date.isoformat() if editing else timezone.localdate().isoformat())
+        ),
+        current_date=timezone.localdate().isoformat(),
+        hidden_datetime=(
             request.POST.get("entry_datetime")
             or timezone.localtime(editing.occurred_at).strftime("%Y-%m-%dT%H:%M")
             if editing
-            else request.POST.get("entry_datetime") or timezone.localtime().strftime("%Y-%m-%dT%H:%M")
+            else request.POST.get("entry_datetime")
+            or timezone.localtime().strftime("%Y-%m-%dT%H:%M")
         ),
-        current_datetime=timezone.localtime().strftime("%Y-%m-%dT%H:%M"),
         items=available,
         entries=Paginator(
             Entry.objects.filter(
@@ -761,7 +772,7 @@ def report(request):
         response["Content-Disposition"] = 'attachment; filename="stock-report.csv"'
         response.write("\ufeff")
         writer = csv.writer(response)
-        writer.writerow(headers)
+        writer.writerow(headers[:7])
         for row in rows:
             writer.writerow(
                 [
@@ -769,10 +780,10 @@ def report(request):
                     if isinstance(value, str)
                     and value.lstrip().startswith(("=", "+", "-", "@"))
                     else value
-                    for value in row
+                    for value in row[:7]
                 ]
             )
-        writer.writerow(["", "Total", *totals, ""])
+        writer.writerow(["", "Total", *totals])
         return response
     return page(
         request,

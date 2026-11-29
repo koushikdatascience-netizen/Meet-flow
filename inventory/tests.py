@@ -200,26 +200,31 @@ class StockTests(TestCase):
 
     def test_purchase_can_be_backdated_and_report_shows_activity_time(self):
         response = self.client.get("/entries/purchase/")
-        self.assertContains(response, 'type="datetime-local"')
-        self.assertEqual(response.context["entry_datetime"][:10], self.today.isoformat())
+        self.assertContains(response, 'type="date"')
+        self.assertEqual(response.context["entry_date_value"], self.today.isoformat())
         yesterday = self.today - timedelta(days=1)
         data = {
             "token": response.context["token"],
             "item": [str(self.item.pk)],
             "quantity": ["5"],
-            "entry_datetime": f"{yesterday.isoformat()}T09:35",
+            "date": yesterday.isoformat(),
         }
         self.assertEqual(self.client.post("/entries/purchase/", data).status_code, 302)
         entry = Entry.objects.get(company=self.company)
         self.assertEqual(entry.date, yesterday)
-        self.assertEqual(timezone.localtime(entry.occurred_at).strftime("%H:%M"), "09:35")
+        self.assertEqual(timezone.localtime(entry.occurred_at).date(), yesterday)
         response = self.client.get("/reports/", {"date": yesterday.isoformat()})
         self.assertEqual(response.context["start"], yesterday)
         self.assertEqual(response.context["end"], yesterday)
         self.assertContains(response, 'type="date"')
         row = next(row for row in response.context["rows"] if row[1] == self.item.name)
         self.assertEqual(row[3], 5)
-        self.assertEqual(row[-1], "09:35")
+        self.assertEqual(row[0], yesterday)
+        self.assertContains(response, "<th hidden>Activity times</th>", html=True)
+        csv = self.client.get(
+            "/reports/", {"date": yesterday.isoformat(), "format": "csv"}
+        ).content.decode("utf-8-sig")
+        self.assertNotIn("Activity times", csv)
 
     def test_sale_can_be_backdated_and_reports_sale_type_time(self):
         yesterday = self.today - timedelta(days=1)
@@ -232,7 +237,7 @@ class StockTests(TestCase):
             "token": response.context["token"],
             "item": [str(self.item.pk)],
             "quantity": ["2"],
-            "entry_datetime": f"{yesterday.isoformat()}T13:10",
+            "date": yesterday.isoformat(),
             "sale_type": "zomato",
         }
         self.assertEqual(self.client.post("/entries/sale/", payload).status_code, 302)
@@ -243,7 +248,8 @@ class StockTests(TestCase):
         )
         row = next(row for row in report.context["rows"] if row[1] == self.item.name)
         self.assertEqual(row[5], 2)
-        self.assertEqual(row[-1], "13:10")
+        self.assertEqual(row[0], yesterday)
+        self.assertContains(report, "<th hidden>Activity times</th>", html=True)
 
     def test_report_range_totals_do_not_sum_daily_stock_balances(self):
         start = self.today - timedelta(days=6)
@@ -318,7 +324,7 @@ class StockTests(TestCase):
                 )
             )
         )
-        self.assertEqual(len(exported[0]), 8)
+        self.assertEqual(len(exported[0]), 7)
         self.assertNotIn("Opening added", exported[0])
         self.assertEqual(
             [[Decimal(value) for value in row[2:7]] for row in exported[1:-1]],
