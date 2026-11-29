@@ -155,6 +155,7 @@ class Entry(models.Model):
     kind = models.CharField(max_length=12, choices=KINDS)
     sale_type = models.CharField(max_length=12, choices=SALE_TYPES, default="counter")
     date = models.DateField(default=timezone.localdate)
+    occurred_at = models.DateTimeField(default=timezone.now)
     note = models.CharField(max_length=240, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
@@ -196,7 +197,7 @@ class EntryRevision(models.Model):
 
 
 @transaction.atomic
-def edit_stock_entry(company, actor, pk, token, expected_version, rows, sale_type="counter"):
+def edit_stock_entry(company, actor, pk, token, expected_version, rows, sale_type="counter", occurred_at=None):
     Company.objects.select_for_update().get(pk=company.pk)
     entry = Entry.objects.get(pk=pk, company=company)
     prior = EntryRevision.objects.filter(token=token).first()
@@ -212,6 +213,9 @@ def edit_stock_entry(company, actor, pk, token, expected_version, rows, sale_typ
         raise ValidationError("Add at least one item, up to 100 items.")
     if entry.kind == "sale" and sale_type not in dict(Entry.SALE_TYPES):
         raise ValidationError("Choose a valid sale type.")
+    if occurred_at is not None and timezone.localtime(occurred_at).date() > timezone.localdate():
+        raise ValidationError("Future stock entries are not allowed.")
+    target_date = timezone.localtime(occurred_at).date() if occurred_at is not None else entry.date
     old_lines = list(entry.lines.select_related("item"))
     affected = {line.item_id for line in old_lines}
     prepared = []
@@ -248,6 +252,7 @@ def edit_stock_entry(company, actor, pk, token, expected_version, rows, sale_typ
         previous={
             "version": entry.version,
             "date": str(entry.date),
+            "occurred_at": entry.occurred_at.isoformat(),
             "kind": entry.kind,
             "sale_type": entry.sale_type,
             "lines": [
@@ -263,12 +268,20 @@ def edit_stock_entry(company, actor, pk, token, expected_version, rows, sale_typ
     entry.lines.all().delete()
     for item, quantity in prepared:
         Line.objects.create(entry=entry, item=item, quantity=quantity)
-    for item in Item.objects.filter(pk__in=affected | seen):
-        validate_timeline(item)
     entry.version += 1
+    if occurred_at is not None:
+        entry.date = target_date
+        entry.occurred_at = occurred_at
     if entry.kind == "sale":
         entry.sale_type = sale_type
-    entry.save(update_fields=["version", "sale_type"] if entry.kind == "sale" else ["version"])
+    update_fields = ["version"]
+    if occurred_at is not None:
+        update_fields.extend(["date", "occurred_at"])
+    if entry.kind == "sale":
+        update_fields.append("sale_type")
+    entry.save(update_fields=update_fields)
+    for item in Item.objects.filter(pk__in=affected | seen):
+        validate_timeline(item)
     return entry
 
 
@@ -287,7 +300,7 @@ def validate_timeline(item):
 
 
 @transaction.atomic
-def post_entry(company, actor, kind, date, note, token, rows, sale_type="counter"):
+def post_entry(company, actor, kind, date, note, token, rows, sale_type="counter", occurred_at=None):
     Company.objects.select_for_update().get(pk=company.pk)
     if kind not in dict(Entry.KINDS):
         raise ValidationError("Invalid entry type.")
@@ -302,9 +315,11 @@ def post_entry(company, actor, kind, date, note, token, rows, sale_type="counter
         raise ValidationError("Add at least one item.")
     if date > timezone.localdate():
         raise ValidationError("Future stock entries are not allowed.")
+    occurred_at = occurred_at or timezone.now()
     entry = Entry.objects.create(
         company=company, created_by=actor, kind=kind, date=date, note=note, token=token,
         sale_type=sale_type if kind == "sale" else "counter",
+        occurred_at=occurred_at,
     )
     seen = set()
     for item_id, quantity in rows:

@@ -1,6 +1,6 @@
 import csv
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
@@ -376,6 +376,22 @@ def entries(request, kind):
                 for _, q in rows
             ):
                 raise ValidationError("Enter a valid whole-number quantity of pieces.")
+            occurred_at = None
+            entry_date = timezone.localdate()
+            if kind in ("purchase", "sale"):
+                raw_datetime = request.POST.get("entry_datetime") or (
+                    timezone.localtime(editing.occurred_at).strftime("%Y-%m-%dT%H:%M")
+                    if editing else timezone.localtime().strftime("%Y-%m-%dT%H:%M")
+                )
+                try:
+                    occurred_at = datetime.fromisoformat(raw_datetime)
+                    if timezone.is_naive(occurred_at):
+                        occurred_at = timezone.make_aware(
+                            occurred_at, timezone.get_current_timezone()
+                        )
+                    entry_date = timezone.localtime(occurred_at).date()
+                except (TypeError, ValueError):
+                    raise ValidationError("Choose a valid date and time.")
             if editing:
                 edit_stock_entry(
                     company,
@@ -385,17 +401,19 @@ def entries(request, kind):
                     int(request.POST.get("version", "-1")),
                     rows,
                     request.POST.get("sale_type", editing.sale_type),
+                    occurred_at,
                 )
             else:
                 post_entry(
                     company,
                     request.user,
                     kind,
-                    timezone.localdate(),
+                    entry_date,
                     "",
                     uuid.UUID(token),
                     rows,
                     request.POST.get("sale_type", "counter"),
+                    occurred_at,
                 )
             messages.success(request, "Saved.")
             return redirect("stock_entries", kind=kind)
@@ -461,6 +479,13 @@ def entries(request, kind):
             request.POST.get("sale_type", editing.sale_type if editing else "counter")
             if kind == "sale" else ""
         ),
+        entry_datetime=(
+            request.POST.get("entry_datetime")
+            or timezone.localtime(editing.occurred_at).strftime("%Y-%m-%dT%H:%M")
+            if editing
+            else request.POST.get("entry_datetime") or timezone.localtime().strftime("%Y-%m-%dT%H:%M")
+        ),
+        current_datetime=timezone.localtime().strftime("%Y-%m-%dT%H:%M"),
         items=available,
         entries=Paginator(
             Entry.objects.filter(
@@ -659,6 +684,7 @@ def report(request):
     balances = {item.pk: Decimal("0") for item in item_list}
     daily = {}
     sales_by_type = {}
+    activity_times = {}
     for line in movements:
         delta = -line.quantity if line.entry.kind == "sale" else line.quantity
         if line.entry.date < start:
@@ -666,6 +692,14 @@ def report(request):
         else:
             key = (line.entry.date, line.item_id, line.entry.kind)
             daily[key] = daily.get(key, Decimal("0")) + line.quantity
+            if (
+                line.entry.kind != "sale"
+                or not sale_type
+                or line.entry.sale_type == sale_type
+            ):
+                activity_key = (line.entry.date, line.item_id)
+                time = timezone.localtime(line.entry.occurred_at).strftime("%H:%M")
+                activity_times.setdefault(activity_key, set()).add(time)
             if line.entry.kind == "sale":
                 sale_key = (line.entry.date, line.item_id, line.entry.sale_type)
                 sales_by_type[sale_key] = sales_by_type.get(sale_key, Decimal("0")) + line.quantity
@@ -696,6 +730,7 @@ def report(request):
                     total,
                     sold,
                     closing,
+                    ", ".join(sorted(activity_times.get((day, item.pk), set()))),
                 ]
             )
             balances[item.pk] = closing
@@ -710,6 +745,7 @@ def report(request):
         "Total",
         f"Sale ({dict(Entry.SALE_TYPES)[sale_type]})" if sale_type else "Sale",
         "Closing stock",
+        "Activity times",
     ]
     purchases = sum((row[3] for row in rows), Decimal(0))
     sales = sum((row[5] for row in rows), Decimal(0))
@@ -736,7 +772,7 @@ def report(request):
                     for value in row
                 ]
             )
-        writer.writerow(["", "Total", *totals])
+        writer.writerow(["", "Total", *totals, ""])
         return response
     return page(
         request,

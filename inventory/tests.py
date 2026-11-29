@@ -49,7 +49,7 @@ class StockTests(TestCase):
         self.post("sale", "3")
         response = self.client.get("/reports/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["rows"][0][2:], [10, 5, 15, 3, 12])
+        self.assertEqual(response.context["rows"][0][2:7], [10, 5, 15, 3, 12])
         self.assertNotContains(response, "Opening added")
         csv = self.client.get("/reports/?format=csv").content.decode("utf-8-sig")
         self.assertIn("Opening stock", csv)
@@ -70,7 +70,7 @@ class StockTests(TestCase):
         )
         response = self.client.get("/reports/?sale_type=waste")
         row = response.context["rows"][0]
-        self.assertEqual(row[2:], [15, 0, 15, 1, 14])
+        self.assertEqual(row[2:7], [15, 0, 15, 1, 14])
         self.assertEqual(response.context["headers"][5], "Sale (Waste)")
         csv = self.client.get("/reports/?sale_type=waste&format=csv").content.decode("utf-8-sig")
         self.assertIn("Sale (Waste)", csv)
@@ -90,7 +90,7 @@ class StockTests(TestCase):
         response = self.client.get("/reports/", filters)
         self.assertEqual(len(response.context["rows"]), 1)
         self.assertEqual(
-            response.context["rows"][0], [yesterday, "Chicken", 10, 0, 10, 0, 10]
+            response.context["rows"][0][:7], [yesterday, "Chicken", 10, 0, 10, 0, 10]
         )
         self.assertContains(response, 'name="start"')
         self.assertContains(response, 'name="end"')
@@ -178,6 +178,7 @@ class StockTests(TestCase):
                 "Total",
                 "Sale",
                 "Closing stock",
+                "Activity times",
             ],
         )
         self.assertEqual(response.context["totals"], [26, 13, 39, 9, 30])
@@ -189,7 +190,7 @@ class StockTests(TestCase):
                     entry__reversed_at__isnull=True
                 ).select_related("entry")
             )
-            self.assertEqual(row[-1], balance)
+            self.assertEqual(row[-2], balance)
             self.assertEqual(row[2] + row[3], row[4])
             self.assertEqual(row[4] - row[5], row[6])
         filtered = self.client.get("/reports/?category=Fish")
@@ -197,22 +198,52 @@ class StockTests(TestCase):
         reverse_entry(self.company, self.user, purchase.pk, "Duplicate purchase")
         self.assertEqual(self.client.get("/reports/").context["totals"][-1], 25)
 
-    def test_dates_are_automatic_and_cannot_be_overridden(self):
+    def test_purchase_can_be_backdated_and_report_shows_activity_time(self):
         response = self.client.get("/entries/purchase/")
-        self.assertNotContains(response, 'type="date"')
+        self.assertContains(response, 'type="datetime-local"')
+        self.assertEqual(response.context["entry_datetime"][:10], self.today.isoformat())
+        yesterday = self.today - timedelta(days=1)
         data = {
             "token": response.context["token"],
             "item": [str(self.item.pk)],
             "quantity": ["5"],
-            "date": "2000-01-01",
+            "entry_datetime": f"{yesterday.isoformat()}T09:35",
         }
         self.assertEqual(self.client.post("/entries/purchase/", data).status_code, 302)
-        self.assertEqual(Entry.objects.get(company=self.company).date, self.today)
-        response = self.client.get("/reports/")
-        self.assertEqual(response.context["start"], self.today)
-        self.assertEqual(response.context["end"], self.today)
+        entry = Entry.objects.get(company=self.company)
+        self.assertEqual(entry.date, yesterday)
+        self.assertEqual(timezone.localtime(entry.occurred_at).strftime("%H:%M"), "09:35")
+        response = self.client.get("/reports/", {"date": yesterday.isoformat()})
+        self.assertEqual(response.context["start"], yesterday)
+        self.assertEqual(response.context["end"], yesterday)
         self.assertContains(response, 'type="date"')
-        self.assertEqual(response.context["rows"][0][-1], 5)
+        row = next(row for row in response.context["rows"] if row[1] == self.item.name)
+        self.assertEqual(row[3], 5)
+        self.assertEqual(row[-1], "09:35")
+
+    def test_sale_can_be_backdated_and_reports_sale_type_time(self):
+        yesterday = self.today - timedelta(days=1)
+        post_entry(
+            self.company, self.user, "opening", yesterday - timedelta(days=1), "",
+            uuid.uuid4(), [(self.item.pk, Decimal("10"))],
+        )
+        response = self.client.get("/entries/sale/")
+        payload = {
+            "token": response.context["token"],
+            "item": [str(self.item.pk)],
+            "quantity": ["2"],
+            "entry_datetime": f"{yesterday.isoformat()}T13:10",
+            "sale_type": "zomato",
+        }
+        self.assertEqual(self.client.post("/entries/sale/", payload).status_code, 302)
+        entry = Entry.objects.get(kind="sale")
+        self.assertEqual(entry.date, yesterday)
+        report = self.client.get(
+            "/reports/", {"date": yesterday.isoformat(), "sale_type": "zomato"}
+        )
+        row = next(row for row in report.context["rows"] if row[1] == self.item.name)
+        self.assertEqual(row[5], 2)
+        self.assertEqual(row[-1], "13:10")
 
     def test_report_range_totals_do_not_sum_daily_stock_balances(self):
         start = self.today - timedelta(days=6)
@@ -228,8 +259,8 @@ class StockTests(TestCase):
         }
         response = self.client.get("/reports/", params)
         self.assertEqual(len(response.context["rows"]), 7)
-        self.assertEqual(response.context["rows"][0][2:], [10, 5, 15, 0, 15])
-        self.assertEqual(response.context["rows"][-1][2:], [12, 2, 14, 0, 14])
+        self.assertEqual(response.context["rows"][0][2:7], [10, 5, 15, 0, 15])
+        self.assertEqual(response.context["rows"][-1][2:7], [12, 2, 14, 0, 14])
         self.assertEqual(response.context["totals"], [10, 7, 17, 3, 14])
         csv = self.client.get("/reports/", {**params, "format": "csv"}).content.decode(
             "utf-8-sig"
@@ -264,19 +295,19 @@ class StockTests(TestCase):
 
         rows = daily_rows()
         self.assertEqual(
-            [row[2:] for row in rows],
+            [row[2:7] for row in rows],
             [[10, 5, 15, 3, 12], [12, 4, 16, 6, 10], [10, 0, 10, 0, 10]],
         )
         self.assertEqual(
-            self.client.get("/reports/").context["rows"][0][2:], [10, 0, 10, 0, 10]
+            self.client.get("/reports/").context["rows"][0][2:7], [10, 0, 10, 0, 10]
         )
         self.post("purchase", "2", start)
         rows = daily_rows()
         self.assertEqual([row[4] for row in rows], [17, 18, 12])
-        self.assertEqual([row[-1] for row in rows], [14, 12, 12])
+        self.assertEqual([row[-2] for row in rows], [14, 12, 12])
         reverse_entry(self.company, self.user, sale.pk, "Duplicate sale")
         rows = daily_rows()
-        self.assertEqual([row[-1] for row in rows], [17, 15, 15])
+        self.assertEqual([row[-2] for row in rows], [17, 15, 15])
         import csv
         from io import StringIO
 
@@ -287,14 +318,14 @@ class StockTests(TestCase):
                 )
             )
         )
-        self.assertEqual(len(exported[0]), 7)
+        self.assertEqual(len(exported[0]), 8)
         self.assertNotIn("Opening added", exported[0])
         self.assertEqual(
-            [[Decimal(value) for value in row[2:]] for row in exported[1:-1]],
-            [row[2:] for row in rows],
+            [[Decimal(value) for value in row[2:7]] for row in exported[1:-1]],
+            [row[2:7] for row in rows],
         )
         self.assertEqual(
-            [Decimal(value) for value in exported[-1][2:]], [10, 11, 21, 6, 15]
+            [Decimal(value) for value in exported[-1][2:7]], [10, 11, 21, 6, 15]
         )
 
     def test_cross_tenant_items_and_entry_ids_are_rejected(self):
@@ -333,7 +364,7 @@ class StockTests(TestCase):
         sale.refresh_from_db()
         self.assertEqual(sale.reversed_by, self.user)
         self.assertEqual(sale.reversal_reason, "Duplicate")
-        self.assertEqual(self.client.get("/reports/").context["rows"][0][-1], 10)
+        self.assertEqual(self.client.get("/reports/").context["rows"][0][-2], 10)
 
     def test_opening_must_be_first_and_piece_quantity_whole(self):
         self.post("purchase", "2")
@@ -375,8 +406,8 @@ class StockTests(TestCase):
         self.assertFalse(Entry.objects.filter(company=self.company).exists())
         self.post("purchase", "3")
         row = self.client.get("/reports/").context["rows"][0]
-        self.assertEqual(len(row), 7)
-        self.assertEqual(row[-1], 3)
+        self.assertEqual(len(row), 8)
+        self.assertEqual(row[-2], 3)
 
     def test_opening_has_no_notes_and_accepts_digits_only(self):
         response = self.client.get("/entries/opening/")
@@ -524,7 +555,7 @@ class StockTests(TestCase):
         self.item.refresh_from_db()
         self.assertFalse(self.item.active)
         self.assertEqual(entry.lines.get().quantity, 4)
-        self.assertEqual(self.client.get("/reports/").context["rows"][0][-1], 4)
+        self.assertEqual(self.client.get("/reports/").context["rows"][0][-2], 4)
         self.member.role = "viewer"
         self.member.save()
         home = self.client.get("/")
@@ -650,4 +681,4 @@ class StockTests(TestCase):
         self.assertEqual(Entry.objects.get(pk=entry.pk).lines.get().quantity, 6)
         self.assertTrue(Item.objects.filter(pk=self.foreign.pk).exists())
         self.client.force_login(colleague)
-        self.assertEqual(self.client.get("/reports/").context["rows"][0][-1], 6)
+        self.assertEqual(self.client.get("/reports/").context["rows"][0][-2], 6)
