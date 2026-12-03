@@ -687,6 +687,9 @@ def report(request):
             selected_item = ""
             messages.error(request, "Choose an item in the selected category.")
     item_list = list(items)
+    group_by = request.GET.get("group_by", "detail")
+    if group_by not in {"detail", "date", "category", "date_category"}:
+        group_by = "detail"
     movements = list(
         Line.objects.filter(
             item__in=item_list, entry__reversed_at__isnull=True, entry__date__lte=end
@@ -758,6 +761,75 @@ def report(request):
         "Closing stock",
         "Activity times",
     ]
+    if group_by != "detail":
+        item_categories = {item.pk: item.category for item in item_list}
+        item_ids_by_name = {item.name: item.pk for item in item_list}
+        grouped = {}
+        first_day_rows = {}
+        last_day_rows = {}
+        for row in rows:
+            item_id = item_ids_by_name[row[1]]
+            first_day_rows.setdefault(item_id, row)
+            last_day_rows[item_id] = row
+            category_name = item_categories[item_id]
+            if group_by == "date":
+                key, label = (row[0],), row[0]
+            elif group_by == "category":
+                key, label = (category_name,), category_name
+            else:
+                key, label = (row[0], category_name), category_name
+            entry = grouped.setdefault(
+                key,
+                {
+                    "label": label,
+                    "date": row[0] if group_by in {"date", "date_category"} else None,
+                    "opening": Decimal(0),
+                    "purchased": Decimal(0),
+                    "total": Decimal(0),
+                    "sold": Decimal(0),
+                    "closing": Decimal(0),
+                },
+            )
+            if group_by != "category":
+                entry["opening"] += row[2]
+                entry["closing"] += row[6]
+            entry["purchased"] += row[3]
+            entry["sold"] += row[5]
+        if group_by == "category":
+            for item_id, first_row in first_day_rows.items():
+                category_name = item_categories[item_id]
+                category_total = grouped[(category_name,)]
+                category_total["opening"] += first_row[2]
+                category_total["closing"] += last_day_rows[item_id][6]
+        for entry in grouped.values():
+            entry["total"] = entry["opening"] + entry["purchased"]
+        rows = []
+        for entry in sorted(
+            grouped.values(),
+            key=lambda entry: (
+                entry["date"] or start,
+                str(entry["label"]).casefold(),
+            ),
+        ):
+            rows.append(
+                [
+                    entry["date"] or "Period total",
+                    entry["label"],
+                    entry["opening"],
+                    entry["purchased"],
+                    entry["total"],
+                    entry["sold"],
+                    entry["closing"],
+                    "",
+                ]
+            )
+        if group_by == "date":
+            headers[1] = "All items"
+        elif group_by == "category":
+            headers[0] = "Period"
+            headers[1] = "Category"
+        else:
+            headers[1] = "Category"
     purchases = sum((row[3] for row in rows), Decimal(0))
     sales = sum((row[5] for row in rows), Decimal(0))
     totals = [
@@ -798,6 +870,7 @@ def report(request):
         selected_item=selected_item,
         sale_types=Entry.SALE_TYPES,
         sale_type=sale_type,
+        group_by=group_by,
         sale_type_filter_active=bool(sale_type),
         totals=totals,
     )

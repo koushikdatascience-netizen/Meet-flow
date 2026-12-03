@@ -108,6 +108,37 @@ class StockTests(TestCase):
         self.assertEqual(response.context["start"], self.today)
         self.assertNotIn(self.foreign, response.context["filter_items"])
 
+    def test_report_grouped_totals_by_date_category_and_combination(self):
+        yesterday = self.today - timedelta(days=1)
+        fish = Item.objects.create(company=self.company, name="Salmon", category="Fish")
+        self.post("opening", "10", yesterday)
+        self.post("purchase", "5", yesterday)
+        self.post("sale", "2", yesterday)
+        self.post("opening", "4", yesterday, fish)
+        self.post("purchase", "3", item=fish)
+        self.post("sale", "1", item=fish)
+
+        date_range = {"start": yesterday.isoformat(), "end": self.today.isoformat()}
+        response = self.client.get("/reports/", {**date_range, "group_by": "date"})
+        self.assertEqual(len(response.context["rows"]), 2)
+        date_rows = {row[0]: row for row in response.context["rows"]}
+        self.assertEqual(date_rows[yesterday][2:7], [14, 5, 19, 2, 17])
+        self.assertEqual(date_rows[self.today][2:7], [17, 3, 20, 1, 19])
+
+        response = self.client.get("/reports/", {**date_range, "group_by": "category"})
+        category_rows = {row[1]: row for row in response.context["rows"]}
+        self.assertEqual(category_rows["Chicken"][2:7], [10, 5, 15, 2, 13])
+        self.assertEqual(category_rows["Fish"][2:7], [4, 3, 7, 1, 6])
+
+        response = self.client.get("/reports/", {**date_range, "group_by": "date_category"})
+        self.assertEqual(len(response.context["rows"]), 4)
+        self.assertContains(response, "Totals view")
+        csv = self.client.get(
+            "/reports/?start=" + yesterday.isoformat() + "&end=" + self.today.isoformat() + "&group_by=date_category&format=csv"
+        ).content.decode("utf-8-sig")
+        self.assertIn("Category", csv)
+        self.assertIn("Fish", csv)
+
     def test_simple_forms_have_no_notes_and_delete_needs_only_confirmation(self):
         for kind in ["purchase", "sale", "opening"]:
             self.assertNotContains(
