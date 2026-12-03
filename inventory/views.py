@@ -687,9 +687,6 @@ def report(request):
             selected_item = ""
             messages.error(request, "Choose an item in the selected category.")
     item_list = list(items)
-    group_by = request.GET.get("group_by", "detail")
-    if group_by not in {"detail", "date", "category", "date_category"}:
-        group_by = "detail"
     movements = list(
         Line.objects.filter(
             item__in=item_list, entry__reversed_at__isnull=True, entry__date__lte=end
@@ -753,6 +750,7 @@ def report(request):
         day += timedelta(days=1)
     headers = [
         "Date",
+        "Category",
         "Item",
         "Opening stock",
         "Purchase",
@@ -761,75 +759,6 @@ def report(request):
         "Closing stock",
         "Activity times",
     ]
-    if group_by != "detail":
-        item_categories = {item.pk: item.category for item in item_list}
-        item_ids_by_name = {item.name: item.pk for item in item_list}
-        grouped = {}
-        first_day_rows = {}
-        last_day_rows = {}
-        for row in rows:
-            item_id = item_ids_by_name[row[1]]
-            first_day_rows.setdefault(item_id, row)
-            last_day_rows[item_id] = row
-            category_name = item_categories[item_id]
-            if group_by == "date":
-                key, label = (row[0],), row[0]
-            elif group_by == "category":
-                key, label = (category_name,), category_name
-            else:
-                key, label = (row[0], category_name), category_name
-            entry = grouped.setdefault(
-                key,
-                {
-                    "label": label,
-                    "date": row[0] if group_by in {"date", "date_category"} else None,
-                    "opening": Decimal(0),
-                    "purchased": Decimal(0),
-                    "total": Decimal(0),
-                    "sold": Decimal(0),
-                    "closing": Decimal(0),
-                },
-            )
-            if group_by != "category":
-                entry["opening"] += row[2]
-                entry["closing"] += row[6]
-            entry["purchased"] += row[3]
-            entry["sold"] += row[5]
-        if group_by == "category":
-            for item_id, first_row in first_day_rows.items():
-                category_name = item_categories[item_id]
-                category_total = grouped[(category_name,)]
-                category_total["opening"] += first_row[2]
-                category_total["closing"] += last_day_rows[item_id][6]
-        for entry in grouped.values():
-            entry["total"] = entry["opening"] + entry["purchased"]
-        rows = []
-        for entry in sorted(
-            grouped.values(),
-            key=lambda entry: (
-                entry["date"] or start,
-                str(entry["label"]).casefold(),
-            ),
-        ):
-            rows.append(
-                [
-                    entry["date"] or "Period total",
-                    entry["label"],
-                    entry["opening"],
-                    entry["purchased"],
-                    entry["total"],
-                    entry["sold"],
-                    entry["closing"],
-                    "",
-                ]
-            )
-        if group_by == "date":
-            headers[1] = "All items"
-        elif group_by == "category":
-            headers[0] = "Period"
-            headers[1] = "Category"
-        else:
-            headers[1] = "Category"
     purchases = sum((row[3] for row in rows), Decimal(0))
     sales = sum((row[5] for row in rows), Decimal(0))
     totals = [
@@ -839,28 +768,85 @@ def report(request):
         sales,
         sum(balances.values(), Decimal(0)),
     ]
+    item_categories = {item.name: item.category for item in item_list}
+    rows_by_date = {}
+    for row in rows:
+        rows_by_date.setdefault(row[0], []).append(row)
+    display_rows = []
+    for report_date, date_rows in rows_by_date.items():
+        rows_by_category = {}
+        for row in date_rows:
+            rows_by_category.setdefault(item_categories[row[1]], []).append(row)
+        daily_values = [
+            sum((row[index] for row in date_rows), Decimal(0))
+            for index in range(2, 7)
+        ]
+        for category_name in sorted(rows_by_category, key=str.casefold):
+            category_rows = rows_by_category[category_name]
+            for row in category_rows:
+                display_rows.append(
+                    {
+                        "kind": "item",
+                        "date": row[0],
+                        "category": category_name,
+                        "item": row[1],
+                        "values": row[2:7],
+                        "activity_times": row[7],
+                    }
+                )
+            category_values = [
+                sum((row[index] for row in category_rows), Decimal(0))
+                for index in range(2, 7)
+            ]
+            display_rows.append(
+                {
+                    "kind": "category-total",
+                    "date": report_date,
+                    "category": category_name,
+                    "item": "Category total",
+                    "values": category_values,
+                    "activity_times": "",
+                }
+            )
+        display_rows.append(
+            {
+                "kind": "date-total",
+                "date": report_date,
+                "category": "",
+                "item": "Daily total",
+                "values": daily_values,
+                "activity_times": "",
+            }
+        )
     if request.GET.get("format") == "csv":
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = 'attachment; filename="stock-report.csv"'
         response.write("\ufeff")
         writer = csv.writer(response)
-        writer.writerow(headers[:7])
-        for row in rows:
+        writer.writerow(headers[:8])
+        for row in display_rows:
+            values = [
+                row["date"],
+                row["category"],
+                row["item"],
+                *row["values"],
+            ]
             writer.writerow(
                 [
                     "'" + value
                     if isinstance(value, str)
                     and value.lstrip().startswith(("=", "+", "-", "@"))
                     else value
-                    for value in row[:7]
+                    for value in values
                 ]
             )
-        writer.writerow(["", "Total", *totals])
+        writer.writerow(["", "", "Grand total", *totals])
         return response
     return page(
         request,
         "report",
         rows=rows,
+        display_rows=display_rows,
         headers=headers,
         start=start,
         end=end,
@@ -870,7 +856,6 @@ def report(request):
         selected_item=selected_item,
         sale_types=Entry.SALE_TYPES,
         sale_type=sale_type,
-        group_by=group_by,
         sale_type_filter_active=bool(sale_type),
         totals=totals,
     )

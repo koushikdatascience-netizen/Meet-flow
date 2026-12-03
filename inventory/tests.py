@@ -71,7 +71,7 @@ class StockTests(TestCase):
         response = self.client.get("/reports/?sale_type=waste")
         row = response.context["rows"][0]
         self.assertEqual(row[2:7], [15, 0, 15, 1, 14])
-        self.assertEqual(response.context["headers"][5], "Sale (Waste)")
+        self.assertEqual(response.context["headers"][6], "Sale (Waste)")
         csv = self.client.get("/reports/?sale_type=waste&format=csv").content.decode("utf-8-sig")
         self.assertIn("Sale (Waste)", csv)
         self.assertIn("15.000,0,15.000,1.000,14.000", csv)
@@ -98,7 +98,7 @@ class StockTests(TestCase):
         csv = self.client.get("/reports/", {**filters, "format": "csv"}).content.decode(
             "utf-8-sig"
         )
-        self.assertIn(f"{yesterday},Chicken,10.000,0,10.000,0,10.000", csv)
+        self.assertIn(f"{yesterday},Chicken,Chicken,10.000,0,10.000,0,10.000", csv)
         self.assertNotIn("Fish", csv)
         response = self.client.get(
             "/reports/", {"item": str(self.foreign.pk), "date": "invalid"}
@@ -108,7 +108,7 @@ class StockTests(TestCase):
         self.assertEqual(response.context["start"], self.today)
         self.assertNotIn(self.foreign, response.context["filter_items"])
 
-    def test_report_grouped_totals_by_date_category_and_combination(self):
+    def test_report_shows_item_category_daily_and_grand_totals_together(self):
         yesterday = self.today - timedelta(days=1)
         fish = Item.objects.create(company=self.company, name="Salmon", category="Fish")
         self.post("opening", "10", yesterday)
@@ -119,25 +119,32 @@ class StockTests(TestCase):
         self.post("sale", "1", item=fish)
 
         date_range = {"start": yesterday.isoformat(), "end": self.today.isoformat()}
-        response = self.client.get("/reports/", {**date_range, "group_by": "date"})
-        self.assertEqual(len(response.context["rows"]), 2)
-        date_rows = {row[0]: row for row in response.context["rows"]}
-        self.assertEqual(date_rows[yesterday][2:7], [14, 5, 19, 2, 17])
-        self.assertEqual(date_rows[self.today][2:7], [17, 3, 20, 1, 19])
+        response = self.client.get("/reports/", date_range)
+        self.assertEqual(response.context["headers"][:3], ["Date", "Category", "Item"])
+        rows = response.context["display_rows"]
+        yesterday_total = next(
+            row for row in rows if row["kind"] == "date-total" and row["date"] == yesterday
+        )
+        self.assertEqual(yesterday_total["values"], [14, 5, 19, 2, 17])
+        chicken_subtotal = next(
+            row
+            for row in rows
+            if row["kind"] == "category-total"
+            and row["category"] == "Chicken"
+            and row["date"] == yesterday
+        )
+        self.assertEqual(chicken_subtotal["values"], [10, 5, 15, 2, 13])
+        self.assertEqual(sum(row["kind"] == "date-total" for row in rows), 2)
+        self.assertEqual(sum(row["kind"] == "category-total" for row in rows), 4)
+        self.assertContains(response, "Grand total")
+        self.assertNotContains(response, "Totals view")
 
-        response = self.client.get("/reports/", {**date_range, "group_by": "category"})
-        category_rows = {row[1]: row for row in response.context["rows"]}
-        self.assertEqual(category_rows["Chicken"][2:7], [10, 5, 15, 2, 13])
-        self.assertEqual(category_rows["Fish"][2:7], [4, 3, 7, 1, 6])
-
-        response = self.client.get("/reports/", {**date_range, "group_by": "date_category"})
-        self.assertEqual(len(response.context["rows"]), 4)
-        self.assertContains(response, "Totals view")
-        csv = self.client.get(
-            "/reports/?start=" + yesterday.isoformat() + "&end=" + self.today.isoformat() + "&group_by=date_category&format=csv"
-        ).content.decode("utf-8-sig")
-        self.assertIn("Category", csv)
-        self.assertIn("Fish", csv)
+        csv = self.client.get("/reports/", {**date_range, "format": "csv"}).content.decode(
+            "utf-8-sig"
+        )
+        self.assertIn("Date,Category,Item,Opening stock", csv)
+        self.assertIn("Daily total", csv)
+        self.assertIn("Category total", csv)
 
     def test_simple_forms_have_no_notes_and_delete_needs_only_confirmation(self):
         for kind in ["purchase", "sale", "opening"]:
@@ -203,6 +210,7 @@ class StockTests(TestCase):
             response.context["headers"],
             [
                 "Date",
+                "Category",
                 "Item",
                 "Opening stock",
                 "Purchase",
@@ -302,7 +310,7 @@ class StockTests(TestCase):
         csv = self.client.get("/reports/", {**params, "format": "csv"}).content.decode(
             "utf-8-sig"
         )
-        self.assertIn(",Total,10.000,7.000,17.000,3.000,14.000", csv)
+        self.assertIn(",,Grand total,10.000,7.000,17.000,3.000,14.000", csv)
         invalid = self.client.get(
             "/reports/", {"start": self.today.isoformat(), "end": start.isoformat()}
         )
@@ -355,14 +363,18 @@ class StockTests(TestCase):
                 )
             )
         )
-        self.assertEqual(len(exported[0]), 7)
+        self.assertEqual(len(exported[0]), 8)
         self.assertNotIn("Opening added", exported[0])
         self.assertEqual(
-            [[Decimal(value) for value in row[2:7]] for row in exported[1:-1]],
+            [
+                [Decimal(value) for value in row[3:8]]
+                for row in exported[1:-1]
+                if row[2] == self.item.name
+            ],
             [row[2:7] for row in rows],
         )
         self.assertEqual(
-            [Decimal(value) for value in exported[-1][2:7]], [10, 11, 21, 6, 15]
+            [Decimal(value) for value in exported[-1][3:8]], [10, 11, 21, 6, 15]
         )
 
     def test_cross_tenant_items_and_entry_ids_are_rejected(self):
