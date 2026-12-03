@@ -78,7 +78,7 @@ class ActionPermissionTests(TestCase):
 
     def test_reports_view_and_download_can_be_selected_independently(self):
         self.grants("reports_view")
-        self.assertContains(self.client.get("/reports/"), "Daily stock sheet")
+        self.assertContains(self.client.get("/reports/"), "Stock summary")
         self.assertNotContains(self.client.get("/reports/"), 'value="csv"')
         self.assertEqual(self.client.get("/reports/?format=csv").status_code, 403)
         self.grants("reports_download")

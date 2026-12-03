@@ -749,7 +749,6 @@ def report(request):
             break
         day += timedelta(days=1)
     headers = [
-        "Date",
         "Category",
         "Item",
         "Opening stock",
@@ -769,64 +768,47 @@ def report(request):
         sum(balances.values(), Decimal(0)),
     ]
     item_categories = {item.name: item.category for item in item_list}
-    rows_by_date = {}
-    for row in rows:
-        rows_by_date.setdefault(row[0], []).append(row)
-    display_rows = []
-    for report_date, date_rows in rows_by_date.items():
-        rows_by_category = {}
-        for row in date_rows:
-            rows_by_category.setdefault(item_categories[row[1]], []).append(row)
-        daily_values = [
-            sum((row[index] for row in date_rows), Decimal(0))
-            for index in range(2, 7)
-        ]
-        for category_name in sorted(rows_by_category, key=str.casefold):
-            category_rows = rows_by_category[category_name]
-            for row in category_rows:
-                display_rows.append(
-                    {
-                        "kind": "item",
-                        "date": row[0],
-                        "category": category_name,
-                        "item": row[1],
-                        "values": row[2:7],
-                        "activity_times": row[7],
-                    }
-                )
-            category_values = [
-                sum((row[index] for row in category_rows), Decimal(0))
-                for index in range(2, 7)
-            ]
-            display_rows.append(
-                {
-                    "kind": "category-total",
-                    "date": report_date,
-                    "category": category_name,
-                    "item": "Category total",
-                    "values": category_values,
-                    "activity_times": "",
-                }
+    item_ids_by_name = {item.name: item.pk for item in item_list}
+    rows_by_item = {}
+    later_opening_by_item = {}
+    for (entry_date, item_id, kind), quantity in daily.items():
+        if kind == "opening" and entry_date > start:
+            later_opening_by_item[item_id] = (
+                later_opening_by_item.get(item_id, Decimal(0)) + quantity
             )
+    for row in rows:
+        rows_by_item.setdefault(row[1], []).append(row)
+    display_rows = []
+    for item_name, item_rows in rows_by_item.items():
+        item_id = item_ids_by_name[item_name]
+        opening = item_rows[0][2] + later_opening_by_item.get(item_id, Decimal(0))
+        purchased = sum((row[3] for row in item_rows), Decimal(0))
+        sold = sum((row[5] for row in item_rows), Decimal(0))
         display_rows.append(
             {
-                "kind": "date-total",
-                "date": report_date,
-                "category": "",
-                "item": "Daily total",
-                "values": daily_values,
+                "category": item_categories[item_name],
+                "item": item_name,
+                "values": [
+                    opening,
+                    purchased,
+                    opening + purchased,
+                    sold,
+                    item_rows[-1][6],
+                ],
                 "activity_times": "",
             }
         )
+    display_rows.sort(
+        key=lambda row: (row["category"].casefold(), row["item"].casefold())
+    )
     if request.GET.get("format") == "csv":
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = 'attachment; filename="stock-report.csv"'
         response.write("\ufeff")
         writer = csv.writer(response)
-        writer.writerow(headers[:8])
+        writer.writerow(headers[:7])
         for row in display_rows:
             values = [
-                row["date"],
                 row["category"],
                 row["item"],
                 *row["values"],
@@ -840,7 +822,7 @@ def report(request):
                     for value in values
                 ]
             )
-        writer.writerow(["", "", "Grand total", *totals])
+        writer.writerow(["", "Grand total", *totals])
         return response
     return page(
         request,

@@ -57,9 +57,3 @@ button,.button{font-size:15px;min-height:46px}.action-card{padding:22px}
 .item-search-status{padding:12px;color:var(--muted)}
 .item-suggestions[hidden],.item-search-status[hidden]{display:none}
 @media(max-width:680px){#rows>div{grid-template-columns:minmax(0,1fr)}#rows .item-picker{grid-column:1/-1}.item-suggestions{max-height:220px}}
-.report-row--category-total{background:#f1f5f1;font-weight:600}
-.report-row--category-total td{border-top:1px solid #dce5de}
-.report-row--date-total{background:#e7eee8;font-weight:700}
-.report-row--date-total td{border-top:2px solid #cbd9ce}
-.report-total-cell{font-weight:600}
-@media print{.report-row--category-total,.report-row--date-total{print-color-adjust:exact;-webkit-print-color-adjust:exact}}

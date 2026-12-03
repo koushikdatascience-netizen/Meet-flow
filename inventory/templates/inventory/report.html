@@ -1,7 +1,8 @@
 {% extends 'inventory/base.html' %}
 {% block content %}
 <a class="back-link" href="{% url 'home' %}">← Back</a>
-<h2>Daily stock sheet</h2>
+<h2>Stock summary</h2>
+<p class="report-period">{{ start|date:'d M Y' }}{% if start != end %} – {{ end|date:'d M Y' }}{% endif %}</p>
 {% if sale_type_filter_active %}<p>Sale shows the selected type; opening and closing stock include all sale types.</p>{% endif %}
 <form method="get" class="filters">
 <label>From<input type="date" name="start" value="{{ start|date:'Y-m-d' }}" required></label>
@@ -12,7 +13,7 @@
 <button>Show</button>{% if 'reports_download' in request.member.allowed_features %}<button name="format" value="csv">Download</button><button type="button" onclick="window.print()">Print</button>{% endif %}
 </form>
 <div class="scroll"><table><thead><tr>{% for header in headers %}{% if header == 'Activity times' %}<th hidden>{{ header }}</th>{% else %}<th>{{ header }}</th>{% endif %}{% endfor %}</tr></thead>
-<tbody>{% for row in display_rows %}<tr class="report-row--{{ row.kind }}"><td>{{ row.date|date:'d M Y' }}</td><td>{{ row.category }}</td><td>{% if row.kind == 'item' %}{{ row.item }}{% else %}<strong>{{ row.item }}</strong>{% endif %}</td>{% for value in row.values %}<td class="number{% if row.kind != 'item' %} report-total-cell{% endif %}">{{ value|floatformat:"-3" }}</td>{% endfor %}<td hidden>{{ row.activity_times }}</td></tr>{% empty %}<tr><td colspan="8">No matching items.</td></tr>{% endfor %}</tbody>
-<tfoot><tr><th colspan="3">Grand total</th>{% for value in totals %}<th class="number">{{ value|floatformat:"-3" }}</th>{% endfor %}<th hidden></th></tr></tfoot>
+<tbody>{% for row in display_rows %}<tr><td>{{ row.category }}</td><td>{{ row.item }}</td>{% for value in row.values %}<td class="number">{{ value|floatformat:"-3" }}</td>{% endfor %}<td hidden>{{ row.activity_times }}</td></tr>{% empty %}<tr><td colspan="7">No matching items.</td></tr>{% endfor %}</tbody>
+<tfoot><tr><th colspan="2">Grand total</th>{% for value in totals %}<th class="number">{{ value|floatformat:"-3" }}</th>{% endfor %}<th hidden></th></tr></tfoot>
 </table></div>
 {% endblock %}
