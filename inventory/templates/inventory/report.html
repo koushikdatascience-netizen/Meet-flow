@@ -1,5 +1,6 @@
 {% extends 'inventory/base.html' %}
 {% block content %}
+<div id="stock-report">
 <a class="back-link" href="{% url 'home' %}">← Back</a>
 <h2>Stock summary</h2>
 <p class="report-period">{{ start|date:'d M Y' }}{% if start != end %} – {{ end|date:'d M Y' }}{% endif %}</p>
@@ -7,13 +8,62 @@
 <form method="get" class="filters">
 <label>From<input type="date" name="start" value="{{ start|date:'Y-m-d' }}" required></label>
 <label>To<input type="date" name="end" value="{{ end|date:'Y-m-d' }}" required></label>
-<label>Category<select name="category"><option value="">All categories</option>{% for value in categories %}{% if value %}<option {% if value == category %}selected{% endif %}>{{ value }}</option>{% endif %}{% endfor %}</select></label>
-<label>Item<select name="item"><option value="">All items</option>{% for item in filter_items %}<option value="{{ item.pk }}" {% if selected_item == item.pk|stringformat:"s" %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<details class="report-picker" id="category-picker"><summary>Categories: {% if selected_categories %}{{ selected_categories|length }} selected{% else %}All categories{% endif %}</summary><div class="report-options"><label><input type="checkbox" data-all="category" {% if not selected_categories %}checked{% endif %}> All categories</label>{% for value in categories %}{% if value %}<label><input type="checkbox" name="category" value="{{ value }}" {% if value in selected_categories %}checked{% endif %}> {{ value }}</label>{% endif %}{% endfor %}</div></details>
+<details class="report-picker" id="item-picker"><summary>Items: {% if selected_items %}{{ selected_items|length }} selected{% else %}All items{% endif %}</summary><div class="report-options"><label><input type="checkbox" data-all="item" {% if not selected_items %}checked{% endif %}> All items</label>{% for item in filter_items %}<label><input type="checkbox" name="item" value="{{ item.pk }}" {% if item.pk|stringformat:"s" in selected_items %}checked{% endif %}> {{ item.name }}</label>{% endfor %}</div></details>
 <label>Sale type<select name="sale_type"><option value="">All types</option>{% for value,label in sale_types %}<option value="{{ value }}" {% if sale_type == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-<button>Show</button>{% if 'reports_download' in request.member.allowed_features %}<button name="format" value="csv">Download</button><button type="button" onclick="window.print()">Print</button>{% endif %}
+<noscript><button>Show</button></noscript>{% if 'reports_download' in request.member.allowed_features %}<button name="format" value="csv">Download</button><button type="button" onclick="window.print()">Print</button>{% endif %}
 </form>
 <div class="scroll"><table><thead><tr>{% for header in headers %}{% if header == 'Activity times' %}<th hidden>{{ header }}</th>{% else %}<th>{{ header }}</th>{% endif %}{% endfor %}</tr></thead>
-<tbody>{% for row in display_rows %}<tr><td>{{ row.category }}</td><td>{{ row.item }}</td>{% for value in row.values %}<td class="number">{{ value|floatformat:"-3" }}</td>{% endfor %}<td hidden>{{ row.activity_times }}</td></tr>{% empty %}<tr><td colspan="7">No matching items.</td></tr>{% endfor %}</tbody>
-<tfoot><tr><th colspan="2">Grand total</th>{% for value in totals %}<th class="number">{{ value|floatformat:"-3" }}</th>{% endfor %}<th hidden></th></tr></tfoot>
+<tbody>{% for row in display_rows %}<tr>{% if show_dates %}<td>{{ row.date|date:'d M Y' }}</td>{% endif %}<td>{{ row.category }}</td><td>{{ row.item }}</td>{% for value in row.values %}<td class="number">{{ value|floatformat:"-3" }}</td>{% endfor %}<td hidden>{{ row.activity_times }}</td></tr>{% empty %}<tr><td colspan="{{ headers|length }}">No matching items.</td></tr>{% endfor %}</tbody>
+<tfoot><tr><th colspan="{{ total_label_columns }}">Grand total</th>{% for value in totals %}<th class="number">{{ value|floatformat:"-3" }}</th>{% endfor %}<th hidden></th></tr></tfoot>
 </table></div>
+</div>
+<div id="report-loading" class="report-loading" role="status" aria-live="polite" hidden><span class="report-spinner" aria-hidden="true"></span><span>Updating report...</span></div>
+<p id="report-load-error" role="alert" hidden>Unable to refresh the report. Please try again.</p>
+<style>
+.report-picker{position:relative;flex:1;min-width:180px;align-self:stretch}.report-picker summary{cursor:pointer;padding:10px 12px;border:1px solid #d5ded7;border-radius:6px;background:white}.report-options{position:absolute;top:100%;left:0;min-width:100%;max-height:280px;overflow:auto;background:white;border:1px solid #d5ded7;border-radius:6px;padding:12px;z-index:25;box-shadow:0 8px 24px #15362b20}.filters .report-options label{display:flex;align-items:center;gap:8px;min-width:0;padding:5px;white-space:nowrap}.filters .report-options input{width:16px;flex:none}.report-loading{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;gap:14px;background:#f5f7f4d9;color:#214e3b;font-weight:600;backdrop-filter:blur(2px)}.report-loading[hidden]{display:none}.report-spinner{width:36px;height:36px;border:3px solid #214e3b25;border-top-color:#214e3b;border-radius:50%;animation:report-spin .8s linear infinite}@keyframes report-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.report-spinner{animation-duration:2s}}
+</style>
+<script>
+(() => {
+  let controller;
+  const loading = document.getElementById('report-loading');
+  document.addEventListener('change', async event => {
+    const form = event.target.closest('#stock-report .filters');
+    if (!form) return;
+    const input = event.target;
+    if (input.dataset.all) {
+      form.querySelectorAll(`input[name="${input.dataset.all}"]`).forEach(option => option.checked = false);
+      input.checked = true;
+    } else if (input.type === 'checkbox') {
+      form.querySelector(`[data-all="${input.name}"]`).checked = !form.querySelector(`input[name="${input.name}"]:checked`);
+    }
+    if (!form.reportValidity()) return;
+    if (controller) controller.abort();
+    const current = controller = new AbortController();
+    const url = new URL(form.action || location.href);
+    url.search = new URLSearchParams(new FormData(form)).toString();
+    loading.hidden = false;
+    document.getElementById('stock-report').setAttribute('aria-busy', 'true');
+    document.getElementById('report-load-error').hidden = true;
+    try {
+      const response = await fetch(url, {signal: current.signal});
+      if (!response.ok) throw new Error('Report request failed');
+      const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const report = doc.getElementById('stock-report');
+      if (!report) throw new Error('Report missing');
+      const openPickers = [...document.querySelectorAll('#stock-report details[open]')].map(picker => picker.id);
+      document.getElementById('stock-report').replaceWith(report);
+      openPickers.forEach(id => { const picker = document.getElementById(id); if (picker) picker.open = true; });
+      history.replaceState(null, '', url);
+    } catch (error) {
+      if (error.name !== 'AbortError') document.getElementById('report-load-error').hidden = false;
+    } finally {
+      if (controller === current) {
+        loading.hidden = true;
+        document.getElementById('stock-report').removeAttribute('aria-busy');
+      }
+    }
+  });
+})();
+</script>
 {% endblock %}

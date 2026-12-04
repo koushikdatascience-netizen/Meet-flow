@@ -662,7 +662,10 @@ def report(request):
         messages.error(
             request, "Choose valid From and To dates. To must be on or after From."
         )
-    category = request.GET.get("category", "")
+    selected_categories = list(
+        dict.fromkeys(filter(None, request.GET.getlist("category")))
+    )
+    category = selected_categories[0] if selected_categories else ""
     sale_type = request.GET.get("sale_type", "")
     if sale_type and sale_type not in dict(Entry.SALE_TYPES):
         sale_type = ""
@@ -673,19 +676,22 @@ def report(request):
             company=request.member.company, active=True
         ).values_list("name", flat=True)
     )
-    if category and category not in categories:
-        category = ""
+    if any(value not in categories for value in selected_categories):
         messages.error(request, "Choose an available category.")
-    if category:
-        items = items.filter(category=category)
+    selected_categories = [value for value in selected_categories if value in categories]
+    category = selected_categories[0] if selected_categories else ""
+    if selected_categories:
+        items = items.filter(category__in=selected_categories)
     filter_items = list(items.order_by("name"))
-    selected_item = request.GET.get("item", "")
-    if selected_item:
-        if selected_item in {str(item.pk) for item in filter_items}:
-            items = items.filter(pk=selected_item)
-        else:
-            selected_item = ""
-            messages.error(request, "Choose an item in the selected category.")
+    requested_items = list(dict.fromkeys(filter(None, request.GET.getlist("item"))))
+    available_ids = {str(item.pk) for item in filter_items}
+    selected_items = [value for value in requested_items if value in available_ids]
+    if len(selected_items) != len(requested_items):
+        messages.error(request, "Choose an item in the selected categories.")
+    selected_item = selected_items[0] if selected_items else ""
+    if selected_items:
+        items = items.filter(pk__in=selected_items)
+    show_dates = bool(selected_categories or selected_items)
     item_list = list(items)
     movements = list(
         Line.objects.filter(
@@ -801,14 +807,29 @@ def report(request):
     display_rows.sort(
         key=lambda row: (row["category"].casefold(), row["item"].casefold())
     )
+    if show_dates:
+        headers.insert(0, "Date")
+        display_rows = [
+            {
+                "date": row[0],
+                "category": item_categories[row[1]],
+                "item": row[1],
+                "values": row[2:7],
+                "activity_times": row[7],
+            }
+            for row in rows
+        ]
+        display_rows.sort(
+            key=lambda row: (row["date"], row["category"].casefold(), row["item"].casefold())
+        )
     if request.GET.get("format") == "csv":
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = 'attachment; filename="stock-report.csv"'
         response.write("\ufeff")
         writer = csv.writer(response)
-        writer.writerow(headers[:7])
+        writer.writerow(headers[:-1])
         for row in display_rows:
-            values = [
+            values = ([row["date"]] if show_dates else []) + [
                 row["category"],
                 row["item"],
                 *row["values"],
@@ -822,7 +843,7 @@ def report(request):
                     for value in values
                 ]
             )
-        writer.writerow(["", "Grand total", *totals])
+        writer.writerow(([""] if show_dates else []) + ["", "Grand total", *totals])
         return response
     return page(
         request,
@@ -836,6 +857,10 @@ def report(request):
         category=category,
         filter_items=filter_items,
         selected_item=selected_item,
+        selected_items=selected_items,
+        selected_categories=selected_categories,
+        show_dates=show_dates,
+        total_label_columns=3 if show_dates else 2,
         sale_types=Entry.SALE_TYPES,
         sale_type=sale_type,
         sale_type_filter_active=bool(sale_type),

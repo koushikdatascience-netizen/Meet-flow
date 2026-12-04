@@ -139,6 +139,31 @@ class StockTests(TestCase):
         self.assertNotIn("Daily total", csv)
         self.assertNotIn("Category total", csv)
 
+    def test_report_multiple_filters_show_daily_dates_and_scoped_totals(self):
+        yesterday = self.today - timedelta(days=1)
+        fish = Item.objects.create(company=self.company, name="Salmon", category="Fish")
+        Item.objects.create(company=self.company, name="Excluded", category="Other")
+        self.post("opening", "10", yesterday)
+        self.post("sale", "2")
+        self.post("opening", "4", yesterday, fish)
+        params = {
+            "start": yesterday.isoformat(), "end": self.today.isoformat(),
+            "category": ["Chicken", "Fish"],
+            "item": [str(self.item.pk), str(fish.pk)],
+        }
+        response = self.client.get("/reports/", params)
+        self.assertEqual(response.context["headers"][:3], ["Date", "Category", "Item"])
+        self.assertEqual(len(response.context["display_rows"]), 4)
+        self.assertEqual(response.context["totals"], [14, 0, 14, 2, 12])
+        self.assertEqual(set(response.context["selected_items"]), {str(self.item.pk), str(fish.pk)})
+        self.assertContains(response, "report-spinner")
+        csv = self.client.get("/reports/", {**params, "format": "csv"}).content.decode("utf-8-sig")
+        self.assertTrue(csv.startswith("Date,Category,Item,"))
+        self.assertNotIn("Excluded", csv)
+        for filters in ({"category": ["Chicken", "Fish"]}, {"item": [str(fish.pk)]}):
+            self.assertTrue(self.client.get("/reports/", filters).context["show_dates"])
+        self.assertFalse(self.client.get("/reports/").context["show_dates"])
+
     def test_simple_forms_have_no_notes_and_delete_needs_only_confirmation(self):
         for kind in ["purchase", "sale", "opening"]:
             self.assertNotContains(
