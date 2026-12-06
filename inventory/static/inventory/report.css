@@ -1,0 +1,29 @@
+/* Report controls use the Evergreen workspace palette. */
+#stock-report .report-filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:end;gap:16px;padding:20px}
+.report-filters>label,.report-filter-field{min-width:0;margin:0}
+.report-filter-label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+.report-filters input[type=date],.report-filters select{min-width:0;height:44px;margin-top:6px;font-size:13px}
+.report-picker{position:relative;min-width:0}
+.report-picker summary{display:flex;align-items:center;justify-content:space-between;gap:10px;height:44px;padding:10px 12px;border:1px solid #d5ded7;border-radius:6px;background:#fff;cursor:pointer;list-style:none;font-size:13px;font-weight:400}
+.report-picker summary::-webkit-details-marker{display:none}
+.report-picker summary>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.report-picker summary:hover,.report-picker[open] summary{border-color:var(--green);background:#f7faf7}
+.report-picker summary:focus-visible{outline:3px solid #9fc7b3;outline-offset:2px}
+.report-chevron{width:7px;height:7px;flex:none;border-right:1.5px solid var(--green);border-bottom:1.5px solid var(--green);transform:rotate(45deg);margin-right:3px;margin-top:-4px}
+.report-picker[open] .report-chevron{transform:rotate(225deg);margin-top:4px}
+.report-options{display:none;position:absolute;top:calc(100% + 6px);left:0;width:max(100%,240px);max-width:min(320px,calc(100vw - 64px));max-height:280px;overflow:auto;overscroll-behavior:contain;background:#fff;border:1px solid var(--line);border-radius:9px;padding:6px;z-index:25;box-shadow:0 8px 24px #15362b20}
+.report-picker[open]>.report-options{display:block}
+#stock-report .report-options label{display:flex;align-items:center;gap:10px;min-width:0;min-height:40px;margin:0;padding:8px;border-radius:5px;white-space:normal;overflow-wrap:anywhere;font-size:13px;font-weight:400;cursor:pointer}
+.report-options label:hover{background:#edf3ed}
+.report-options label:has(input:checked){background:#edf3ed;color:var(--green)}
+#stock-report .report-options input{display:inline-block;width:16px;height:16px;min-height:0;margin:0;flex:none}
+#stock-report .report-filter-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px}
+#stock-report .report-filter-actions button{min-height:38px;padding:7px 14px;font-size:12px;white-space:nowrap}
+.report-loading{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;gap:14px;background:#f5f7f4d9;color:#214e3b;font-weight:600;backdrop-filter:blur(2px)}
+.report-loading[hidden]{display:none}
+.report-spinner{width:36px;height:36px;border:3px solid #214e3b25;border-top-color:#214e3b;border-radius:50%;animation:report-spin .8s linear infinite}
+@keyframes report-spin{to{transform:rotate(360deg)}}
+@media(max-width:1100px){#stock-report .report-filters{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:680px){#stock-report .report-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px;padding:16px}#stock-report .report-filters>label{min-width:0}.report-filters input[type=date],.report-filters select,.report-picker summary{font-size:14px}.report-options{width:100%;min-width:0;max-width:100%}.report-filter-field{grid-column:1/-1}#stock-report .report-options label{min-height:44px}#stock-report .report-filter-actions button{min-height:44px}}
+@media(prefers-reduced-motion:reduce){.report-spinner{animation-duration:2s}}
+@media print{.report-loading,#report-load-error{display:none!important}}
