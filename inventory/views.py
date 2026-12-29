@@ -1,4 +1,10 @@
 import csv
+import tempfile
+import json
+import os
+import secrets
+import zipfile
+from pathlib import Path
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -9,13 +15,17 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from shop.management.commands.verify_backup import verify as verify_backup_archive
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.utils.crypto import constant_time_compare
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from .forms import ItemForm, UserForm, CategoryForm
 from .models import (
@@ -45,6 +55,8 @@ def staff_access(role=None):
             request.member = member
             if role and member.role not in role:
                 raise PermissionDenied
+            if role == ["admin"] and not member.can_manage_admin:
+                raise PermissionDenied
             return view(request, *args, **kwargs)
 
         return wrapper
@@ -55,7 +67,7 @@ def staff_access(role=None):
 def page(request, template, **context):
     context.setdefault(
         "allow_clear_stock",
-        bool(settings.RENDER_HOSTNAME) and request.user.is_superuser,
+        request.user.is_superuser,
     )
     context.setdefault(
         "page_name",
@@ -96,7 +108,7 @@ def home(request):
 
 @staff_access(["admin"])
 def clear_stock_view(request):
-    if not request.user.is_superuser or not settings.RENDER_HOSTNAME:
+    if not request.user.is_superuser:
         raise PermissionDenied
     token = request.session.get("clear_stock_token")
     if request.method == "POST":
@@ -105,7 +117,7 @@ def clear_stock_view(request):
             or not constant_time_compare(request.POST.get("token", ""), token)
             or request.POST.get("confirm") != "yes"
         ):
-            messages.error(request, "Tick the confirmation before clearing stock.")
+            messages.error(request, "Tick the confirmation before clearing business data.")
         else:
             from .cleanup import clear_stock
 
@@ -113,7 +125,7 @@ def clear_stock_view(request):
             request.session.pop("clear_stock_token", None)
             messages.success(
                 request,
-                "Stock cleared. Backup saved. Users, roles and categories kept.",
+                "Business data cleared. A verified recovery snapshot was saved. Accounts and workspace settings were kept.",
             )
             return redirect("home")
     if not token:
@@ -531,6 +543,102 @@ def delete_entry(request, pk):
 
 
 @staff_access()
+@require_POST
+def download_backup(request):
+    if "backups_download" not in request.member.allowed_features:
+        raise PermissionDenied
+    temporary = tempfile.TemporaryDirectory(prefix="evergreen-backup-")
+    path = Path(temporary.name) / "evergreen-backup.zip"
+    try:
+        call_command("backup_shop", output=str(path), verbosity=0)
+        call_command("verify_backup", str(path), verbosity=0)
+        response = FileResponse(path.open("rb"), as_attachment=True,
+                                filename=f"evergreen-backup-{timezone.localdate().isoformat()}.zip",
+                                content_type="application/zip")
+        response._resource_closers.append(temporary.cleanup)
+        response["Cache-Control"] = "no-store, private"
+        return response
+    except (CommandError, OSError):
+        temporary.cleanup()
+        messages.error(request, "Backup could not be created or verified. Please try again or contact support.")
+        return redirect("stock_users")
+
+
+def _restore_directory():
+    return Path(getattr(settings, "EVERGREEN_RESTORE_DIRECTORY", "/var/lib/evergreen/restore"))
+
+
+@staff_access()
+def import_backup(request):
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    directory = _restore_directory()
+    if request.method == "POST":
+        uploaded = request.FILES.get("backup")
+        if not uploaded or uploaded.size > 256 * 1024 * 1024:
+            messages.error(request, "Choose a backup ZIP smaller than 256 MB.")
+            return redirect("import_backup")
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        token = secrets.token_hex(16)
+        archive = directory / (token + ".zip")
+        try:
+            with archive.open("xb") as output:
+                for chunk in uploaded.chunks():
+                    output.write(chunk)
+            manifest = verify_backup_archive(str(archive))
+            if manifest["database"] != "database.dump":
+                raise CommandError("Only PostgreSQL Evergreen backups can be imported here.")
+            request.session["restore_backup_token"] = token
+            return page(request, "import_backup", preview=True, created=manifest.get("created_at_utc", "Unknown"))
+        except (CommandError, OSError, zipfile.BadZipFile):
+            archive.unlink(missing_ok=True)
+            messages.error(request, "This backup could not be verified. Choose a valid Evergreen PostgreSQL backup.")
+            return redirect("import_backup")
+    status_path = directory / "status.json"
+    try:
+        status = json.loads(status_path.read_text()) if status_path.exists() else None
+    except (OSError, ValueError):
+        status = None
+    return page(request, "import_backup", status=status)
+
+
+@staff_access()
+@require_POST
+def confirm_backup_import(request):
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    if request.POST.get("confirm") != "yes":
+        messages.error(request, "Confirm that the current data will be replaced.")
+        return redirect("import_backup")
+    token = request.session.get("restore_backup_token", "")
+    if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+        messages.error(request, "Please verify the backup again.")
+        return redirect("import_backup")
+    directory = _restore_directory()
+    archive = directory / (token + ".zip")
+    if not archive.is_file():
+        messages.error(request, "The verified backup is no longer available.")
+        return redirect("import_backup")
+    trigger = directory / "pending.json"
+    try:
+        # Create a separate atomic lock so only one import is queued at a time.
+        lock_fd = os.open(directory / "import.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(lock_fd)
+        temporary = directory / (token + ".pending")
+        temporary.write_text(json.dumps({"token": token}))
+        temporary.replace(trigger)
+    except FileExistsError:
+        messages.error(request, "Another import is already in progress.")
+        return redirect("import_backup")
+    except OSError:
+        (directory / "import.lock").unlink(missing_ok=True)
+        messages.error(request, "Could not start the import.")
+        return redirect("import_backup")
+    request.session.pop("restore_backup_token", None)
+    return page(request, "import_backup", queued=True)
+
+
+@staff_access()
 def receipt(request, pk):
     entry = get_object_or_404(
         Entry.objects.prefetch_related("lines__item"),
@@ -581,8 +689,6 @@ def users(request):
                     raise ValidationError(
                         "Enter a password for the new user."
                     )
-                if member and member.role != "admin" and data["role"] == "admin" and not data["temporary_password"]:
-                    raise ValidationError("Set an administrator password of at least 8 characters when promoting a user.")
                 user = member.user if member else get_user_model()()
                 user.username = data["username"]
                 user.is_active = data["active"]
@@ -591,7 +697,7 @@ def users(request):
                 user.save()
                 obj = member or Membership(company=request.member.company, user=user)
                 obj.role = data["role"]
-                obj.features = data["features"] if data["role"] != "admin" else None
+                obj.features = None if user.is_superuser else data["features"]
                 obj.must_change_password = False
                 obj.save()
             messages.success(request, "User saved.")

@@ -3,8 +3,10 @@
 FEATURE_GROUPS = [
     (label, [(f"{key}_{action}", action.title()) for action in ("add", "edit", "delete")])
     for key, label in [("items", "Item Master"), ("purchase", "Purchase"), ("sale", "Sale / stock out"), ("opening", "Opening stock")]
-] + [("Reports", [("reports_view", "View"), ("reports_download", "Download / print")])]
+] + [("Reports", [("reports_view", "View"), ("reports_download", "Download / print")]),
+     ("Backups", [("backups_download", "Download full backup")])]
 ALL_FEATURES = [key for _, choices in FEATURE_GROUPS for key, _ in choices]
+ADMIN_MANAGEMENT_FEATURES = set(ALL_FEATURES) - {"backups_download"}
 
 
 def expand_features(features):

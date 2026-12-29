@@ -64,7 +64,7 @@ class LiveStockCleanupTests(TestCase):
             call_command("clear_live_stock", stdout=output)
             return output.getvalue()
 
-    def test_cleanup_is_atomic_backed_up_and_preserves_users_roles_categories(self):
+    def test_cleanup_is_atomic_backed_up_and_preserves_accounts_but_clears_categories(self):
         count = ItemCategory.objects.count()
         self.clear(str(uuid.uuid4()))
         self.assertFalse(Item.objects.exists())
@@ -72,7 +72,7 @@ class LiveStockCleanupTests(TestCase):
         self.assertFalse(Line.objects.exists())
         self.assertFalse(Product.objects.exists())
         self.assertFalse(Purchase.objects.exists())
-        self.assertEqual(ItemCategory.objects.count(), count)
+        self.assertEqual(ItemCategory.objects.count(), 0)
         self.assertTrue(
             get_user_model()
             .objects.get(pk=self.user.pk)
@@ -113,8 +113,7 @@ class LiveStockCleanupTests(TestCase):
         self.assertTrue(Item.objects.filter(pk=self.item.pk).exists())
         self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
 
-    @override_settings(RENDER_HOSTNAME="example.onrender.com")
-    def test_owner_can_confirm_cleanup_without_environment_variable(self):
+    def test_owner_can_confirm_cleanup_on_any_deployment(self):
         self.client.force_login(self.user)
         response = self.client.get("/clear-stock/")
         self.assertEqual(response.status_code, 200)
@@ -137,15 +136,6 @@ class LiveStockCleanupTests(TestCase):
         self.assertTrue(Item.objects.filter(name="New stock").exists())
         self.assertEqual(StockClearBackup.objects.count(), 1)
 
-    def test_local_database_cannot_be_cleared_from_screen(self):
-        self.client.force_login(self.user)
-        self.assertEqual(self.client.get("/clear-stock/").status_code, 403)
-        self.assertEqual(
-            self.client.post("/clear-stock/", {"confirm": "yes"}).status_code, 403
-        )
-        self.assertTrue(Item.objects.exists())
-
-    @override_settings(RENDER_HOSTNAME="example.onrender.com")
     def test_non_owner_and_missing_csrf_are_blocked(self):
         staff = get_user_model().objects.create_user(
             "staff-admin", password="Strong-test-password-982!"

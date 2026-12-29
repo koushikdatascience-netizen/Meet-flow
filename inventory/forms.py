@@ -98,7 +98,7 @@ class UserForm(forms.Form):
     def clean(self):
         data = super().clean()
         password = data.get("temporary_password")
-        admin = data.get("role") == "admin" or bool(self.target_user and self.target_user.is_superuser)
+        admin = bool(self.target_user and self.target_user.is_superuser)
         if password and len(password) < (8 if admin else 4):
             self.add_error("temporary_password", "Use at least 8 characters for an administrator." if admin else "Use at least 4 characters.")
         return data

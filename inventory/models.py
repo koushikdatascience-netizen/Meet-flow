@@ -59,9 +59,14 @@ class Membership(models.Model):
     @property
     def allowed_features(self):
         from .permissions import ALL_FEATURES, expand_features
-        if self.role == "admin":
+        if self.user.is_superuser:
             return list(ALL_FEATURES)
         return expand_features(self.features if self.features is not None else self.default_features(self.role))
+
+    @property
+    def can_manage_admin(self):
+        from .permissions import ADMIN_MANAGEMENT_FEATURES
+        return self.role == "admin" and ADMIN_MANAGEMENT_FEATURES.issubset(self.allowed_features)
 
     @staticmethod
     def default_features(role):

@@ -3,12 +3,13 @@
 <form method="post" class="panel form-panel">{% csrf_token %}
 {{ form.non_field_errors }}
 {% for field in form %}{% if field.name != 'features' %}<p>{{ field.label_tag }}{{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}</p>{% endif %}{% endfor %}
-<h3>Permissions</h3><p>Select one action or combine several. Administrators have full access.</p>{{ form.features.errors }}
+<h3>Permissions</h3><p>Select the actions this user can use. Only the owner always has full access. A fully permitted administrator can manage users and categories.</p>{{ form.features.errors }}
 {% for title, checkboxes in form.permission_groups %}<fieldset class="permission-group"><legend>{{ title }}</legend><button type="button" class="secondary permission-toggle">Select all</button><div class="permission-actions">{% for checkbox in checkboxes %}{{ checkbox }}{% endfor %}</div></fieldset>{% endfor %}
 <p class="muted">Closing stock is calculated automatically from opening stock, purchases and stock out. It cannot be edited separately.</p>
-<p class="muted">Staff passwords need at least 4 characters; admin passwords need at least 8. Users keep the password you set.</p><button>Save user</button></form>
+<p class="muted">Passwords need at least 4 characters. The owner password needs at least 8. Users keep the password you set.</p><button>Save user</button></form>
 <div class="scroll" role="region" aria-label="Users table" tabindex="0"><table><tr><th>Username</th><th>Role</th><th>Active</th><th></th></tr>{% for member in users %}<tr><td>{{ member.user.username }}</td><td>{{ member.get_role_display }}</td><td>{{ member.user.is_active }}</td><td><a href="?edit={{ member.pk }}">Edit</a>{% if member.user_id != request.user.pk and not member.user.is_superuser %} · <a href="{% url 'stock_user_delete' member.pk %}">Delete</a>{% endif %}</td></tr>{% endfor %}</table></div>
-{% if allow_clear_stock %}<p><a class="button secondary" href="{% url 'clear_stock' %}">Clear stock data</a></p>{% endif %}
+{% if request.user.is_superuser or 'backups_download' in request.member.allowed_features %}<section class="panel"><h2>Back up Evergreen</h2><p>Download a complete backup of users, items, purchases, sales, stock history and uploaded files. Keep the file in a secure location away from this server.</p><form method="post" action="{% url 'download_backup' %}">{% csrf_token %}<button type="submit">Download full backup</button></form>{% if request.user.is_superuser %}<p><a class="button secondary" href="{% url 'import_backup' %}">Import backup</a></p>{% endif %}</section>{% endif %}
+{% if allow_clear_stock %}<p><a class="button secondary" href="{% url 'clear_stock' %}">Delete all business data</a></p>{% endif %}
 {{ role_presets|json_script:'role-presets' }}
 <script>
 const roleField=document.getElementById('id_role');

@@ -13,6 +13,7 @@ DELETE_ORDER = [
     "inventory.Line",
     "inventory.Entry",
     "inventory.Item",
+    "inventory.ItemCategory",
     "shop.ReturnLine",
     "shop.ReturnDocument",
     "shop.StockMovement",
@@ -24,6 +25,7 @@ DELETE_ORDER = [
     "shop.Expense",
     "shop.AuditEvent",
     "shop.Product",
+    "shop.InvoiceSequence",
 ]
 
 

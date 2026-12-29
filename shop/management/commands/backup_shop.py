@@ -50,8 +50,13 @@ class Command(BaseCommand):
                 config = connection.settings_dict
                 environment = os.environ.copy()
                 environment["PGPASSWORD"] = config.get("PASSWORD", "")
+                # Ubuntu's pg_wrapper may pick a newer cluster client when a host is
+                # specified. Match the server client so pg_restore can verify it.
+                server_major = connection.pg_version // 10000
+                server_dump = Path(f"/usr/lib/postgresql/{server_major}/bin/pg_dump")
+                dump_tool = str(server_dump) if server_dump.is_file() else "pg_dump"
                 command = [
-                    "pg_dump",
+                    dump_tool,
                     "--format=custom",
                     "--no-owner",
                     "--file",

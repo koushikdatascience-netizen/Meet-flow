@@ -4,7 +4,8 @@ import sqlite3
 import subprocess
 import tempfile
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import stat
 from zipfile import ZipFile, BadZipFile
 from django.core.management.base import BaseCommand, CommandError
 
@@ -13,6 +14,18 @@ def verify(path):
     try:
         with ZipFile(path) as archive:
             names = archive.namelist()
+            if any(
+                PurePosixPath(info.filename).is_absolute()
+                or ".." in PurePosixPath(info.filename).parts
+                or "\\" in info.filename
+                or stat.S_ISLNK(info.external_attr >> 16)
+                or (info.filename not in ("manifest.json", "database.dump", "db.sqlite3")
+                    and not info.filename.startswith("media/"))
+                for info in archive.infolist()
+            ):
+                raise CommandError("Backup contains an unsafe file path.")
+            if sum(info.file_size for info in archive.infolist()) > 1024 * 1024 * 1024:
+                raise CommandError("Backup expands beyond the allowed size.")
             if len(names) != len(set(names)) or archive.testzip():
                 raise CommandError("Backup contains duplicate or corrupted entries.")
             manifest = json.loads(archive.read("manifest.json"))
