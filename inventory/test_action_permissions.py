@@ -143,7 +143,9 @@ class ActionPermissionTests(TestCase):
         self.member.features = None
         self.member.save()
         self.assertEqual(self.client.post("/backup/download/").status_code, 403)
+        self.assertNotContains(self.client.get("/"), "Download full backup")
         self.grants("backups_download")
+        self.assertContains(self.client.get("/"), "Download full backup")
         owner = get_user_model().objects.create_superuser("backup-owner", password="password123")
         Membership.objects.create(user=owner, company=self.company, role="admin")
         self.client.force_login(owner)
